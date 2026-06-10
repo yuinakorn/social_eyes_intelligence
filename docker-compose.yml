@@ -1,0 +1,86 @@
+services:
+  postgres:
+    image: pgvector/pgvector:pg17
+    container_name: social_postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-social_listening}
+      POSTGRES_USER: ${POSTGRES_USER:-social_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-social_password}
+      TZ: ${TZ:-Asia/Bangkok}
+    ports:
+      - "${POSTGRES_PORT:-5433}:5432"
+    volumes:
+      - social_pgdata:/var/lib/postgresql/data
+      - ./database/migrations:/docker-entrypoint-initdb.d
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-social_user} -d ${POSTGRES_DB:-social_listening}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  n8n:
+    image: n8nio/n8n:latest
+    container_name: social_n8n
+    restart: unless-stopped
+    ports:
+      - "${N8N_PORT:-5679}:5678"
+    environment:
+      DB_TYPE: postgresdb
+      DB_POSTGRESDB_HOST: postgres
+      DB_POSTGRESDB_PORT: 5432
+      DB_POSTGRESDB_DATABASE: ${POSTGRES_DB:-social_listening}
+      DB_POSTGRESDB_USER: ${POSTGRES_USER:-social_user}
+      DB_POSTGRESDB_PASSWORD: ${POSTGRES_PASSWORD:-social_password}
+      N8N_ENCRYPTION_KEY: ${N8N_ENCRYPTION_KEY:-change_me}
+      GENERIC_TIMEZONE: ${TZ:-Asia/Bangkok}
+      TZ: ${TZ:-Asia/Bangkok}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    volumes:
+      - n8n_data:/home/node/.n8n
+      - ./n8n/workflows:/workflows
+
+  collector:
+    build:
+      context: ./services/collector
+    container_name: social_collector
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: ${DATABASE_URL:-postgresql://social_user:social_password@postgres:5432/social_listening}
+      TZ: ${TZ:-Asia/Bangkok}
+      COLLECTION_INTERVAL_SECONDS: ${COLLECTION_INTERVAL_SECONDS:-900}
+      MAX_PAGES_PER_CYCLE: ${MAX_PAGES_PER_CYCLE:-20}
+      MAX_POSTS_PER_PAGE: ${MAX_POSTS_PER_PAGE:-10}
+      MAX_WATCHED_POSTS_PER_CYCLE: ${MAX_WATCHED_POSTS_PER_CYCLE:-20}
+      MAX_COMMENTS_PER_POST: ${MAX_COMMENTS_PER_POST:-20}
+      PAGE_SCROLL_ROUNDS: ${PAGE_SCROLL_ROUNDS:-3}
+      PAGE_SCROLL_PAUSE_MS: ${PAGE_SCROLL_PAUSE_MS:-1500}
+      BROWSER_HEADLESS: ${BROWSER_HEADLESS:-true}
+      COLLECTOR_RUN_ONCE: ${COLLECTOR_RUN_ONCE:-false}
+      COLLECTOR_HTTP_PORT: ${COLLECTOR_HTTP_PORT:-8080}
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  web:
+    build:
+      context: ./apps/web
+    container_name: social_web
+    restart: unless-stopped
+    ports:
+      - "${WEB_PORT:-3010}:3000"
+    environment:
+      DATABASE_URL: ${DATABASE_URL:-postgresql://social_user:social_password@postgres:5432/social_listening}
+      COLLECTOR_BASE_URL: http://collector:${COLLECTOR_HTTP_PORT:-8080}
+      TZ: ${TZ:-Asia/Bangkok}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      collector:
+        condition: service_started
+
+volumes:
+  social_pgdata:
+  n8n_data:
